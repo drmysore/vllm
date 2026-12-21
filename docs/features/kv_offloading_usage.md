@@ -331,6 +331,84 @@ A demand is a consumer asking for the chunk: a scheduled CPU-to-GPU load, a peer
 
 A failed or partial store and a cache reset record nothing. All times use the monotonic clock of this engine, never the peer's.
 
+## Connector metrics
+
+`OffloadingConnector` publishes connector-level transfer, lookup, and allocation metrics across all specs (`CPUOffloadingSpec`, `TieringOffloadingSpec`, and `FSOffloadingSpec`), labeled only by the standard engine and model labels. Connector readiness (`vllm:kv_offload_ready`) is covered in [Readiness Metrics](#readiness-metrics).
+
+| Prometheus metric | Type | What it measures |
+| --- | --- | --- |
+| `vllm:kv_offload_load_bytes` | Counter | Total bytes loaded from offload storage to GPU. |
+| `vllm:kv_offload_load_time` | Counter | Total load time from offload storage to GPU, in seconds. |
+| `vllm:kv_offload_load_size` | Histogram | Distribution of KV offload load operation sizes, in bytes. |
+| `vllm:kv_offload_store_bytes` | Counter | Total bytes stored from GPU to offload storage. |
+| `vllm:kv_offload_store_time` | Counter | Total store time from GPU to offload storage, in seconds. |
+| `vllm:kv_offload_store_size` | Histogram | Distribution of KV offload store operation sizes, in bytes. |
+| `vllm:kv_offload_lookup_sync_delay_seconds` | Histogram | Time spent in a single offload lookup call, in seconds. |
+| `vllm:kv_offload_lookup_async_delay_seconds` | Histogram | Time between a request's offload lookup first deferring and the following lookup resolving (or request finish), in seconds. |
+| `vllm:kv_offload_allocation_failure` | Counter | Number of KV offload store allocation attempts that failed. |
+| `vllm:kv_offload_dropped_chunks` | Counter | Number of KV offload chunks dropped because a source block was reused before the chunk could be stored. |
+
+### Deprecated connector transfer metrics
+
+The three legacy transfer metrics below are deprecated in favor of the six flat transfer metrics above. Each carries a `transfer_type` label (`CPU_to_GPU` or `GPU_to_CPU`) and is updated only for `CPUOffloadingSpec` and its subclasses (including `TieringOffloadingSpec`), not for `FSOffloadingSpec`.
+
+| Prometheus metric | Type | Extra labels | Replacement |
+| --- | --- | --- | --- |
+| `vllm:kv_offload_total_bytes` | Counter | `transfer_type` | `vllm:kv_offload_load_bytes`, `vllm:kv_offload_store_bytes` |
+| `vllm:kv_offload_total_time` | Counter | `transfer_type` | `vllm:kv_offload_load_time`, `vllm:kv_offload_store_time` |
+| `vllm:kv_offload_size` | Histogram | `transfer_type` | `vllm:kv_offload_load_size`, `vllm:kv_offload_store_size` |
+
+## Tiered offloading metrics
+
+`TieringOffloadingSpec` publishes 24 `vllm:kv_offload_tiering_*` series. Most carry a `tier` label formatted as `<index>:<type>`, matching `vllm:kv_offload_config_info`:
+
+- Lookup series (`chunk_queries`, `chunk_hits`, `lookup_sync_time_seconds`, `lookup_keys_queried`, `lookup_async_delay_seconds`, and deprecated `lookup_sync_delay_seconds`) emit `tier="0:primary"` for the CPU primary tier and `tier="<index>:<type>"` (1-based, e.g., `1:fs`, `2:obj`) for each secondary tier in `secondary_tiers` order.
+- Transfer, job, primary-usage, deferred-release, back-pressure, and readiness series emit `tier="<index>:<type>"` for each secondary tier (1-based).
+- `vllm:kv_offload_tiering_promotion_allocation_failures` has no extra labels.
+
+| Prometheus metric | Type | Extra labels | What it measures |
+| --- | --- | --- | --- |
+| `vllm:kv_offload_tiering_lookup_sync_delay_seconds` | Histogram | `tier` | Blocking time in a per-chunk tier lookup that resolved as a hit or miss, in seconds. **Deprecated** in v0.36.0; use `lookup_sync_time_seconds` and `lookup_keys_queried`. |
+| `vllm:kv_offload_tiering_lookup_sync_time_seconds` | Counter | `tier` | Total blocking time spent in tier lookup calls, whatever their result, in seconds. |
+| `vllm:kv_offload_tiering_lookup_keys_queried` | Counter | `tier` | Number of keys covered by the lookup calls timed in `vllm:kv_offload_tiering_lookup_sync_time_seconds`. |
+| `vllm:kv_offload_tiering_lookup_async_delay_seconds` | Histogram | `tier` | Wall-clock time from a per-chunk tier lookup first returning retry until it resolves as a hit or miss, in seconds. |
+| `vllm:kv_offload_tiering_chunk_queries` | Counter | `tier` | Number of resolved chunk lookup queries sent to a tier. |
+| `vllm:kv_offload_tiering_chunk_hits` | Counter | `tier` | Number of chunk lookup hits in a tier. |
+| `vllm:kv_offload_tiering_read_bytes` | Counter | `tier` | Total bytes read (promoted) from a secondary tier into the primary tier. |
+| `vllm:kv_offload_tiering_read_time` | Counter | `tier` | Total time spent reading from a secondary tier into the primary tier, in seconds. Tiers that do not report per-job transfer time omit this series; use `promotion_latency_seconds` for tier-independent promotion timing. |
+| `vllm:kv_offload_tiering_write_bytes` | Counter | `tier` | Total bytes written (cascaded) from the primary tier to a secondary tier. |
+| `vllm:kv_offload_tiering_write_time` | Counter | `tier` | Total time spent writing from the primary tier to a secondary tier, in seconds. Omitted by tiers that do not report per-job transfer time. |
+| `vllm:kv_offload_tiering_promotion_latency_seconds` | Histogram | `tier`, `result` | Per-job latency of secondary-tier promotion attempts (from job creation to observed completion, including queueing), in seconds. `result` is `success` or `failure`. |
+| `vllm:kv_offload_tiering_promotion_job_failures` | Counter | `tier` | Number of failed secondary-tier promotion jobs. |
+| `vllm:kv_offload_tiering_cascade_job_failures` | Counter | `tier` | Number of failed secondary-tier cascade jobs. |
+| `vllm:kv_offload_tiering_promotion_allocation_failures` | Counter | — | Number of promotion attempts that failed because the primary tier could not allocate space. |
+| `vllm:kv_offload_tiering_primary_write_usage_perc` | Gauge | `tier` | Current fraction of primary-tier chunk slots pinned by writes (promotions) from a secondary tier. |
+| `vllm:kv_offload_tiering_primary_read_usage_perc` | Gauge | `tier` | Current fraction of primary-tier chunk slots pinned by reads (cascades) to a secondary tier. |
+| `vllm:kv_offload_tiering_active_promotion_jobs` | Gauge | `tier` | Number of currently active secondary-tier promotion jobs. |
+| `vllm:kv_offload_tiering_active_cascade_jobs` | Gauge | `tier` | Number of currently active secondary-tier cascade jobs. |
+| `vllm:kv_offload_tiering_deferred_release_chunks` | Gauge | `tier` | Number of primary-tier chunks from failed promotions whose release is deferred until the tier confirms its I/O can no longer write to them. |
+| `vllm:kv_offload_tiering_deferred_release_hold_seconds` | Histogram | `tier` | Duration a failed promotion's primary-tier chunks were held before deferred release completed, observed at release, in seconds. |
+| `vllm:kv_offload_tiering_backpressure_store_latency_ema` | Gauge | `tier` | Exponential moving average of store latency used for back-pressure detection, in s/MiB. |
+| `vllm:kv_offload_tiering_backpressure_stores_dropped` | Counter | `tier` | Number of store operations dropped due to back-pressure on a secondary tier. |
+| `vllm:kv_offload_tiering_backpressure_blocks_dropped` | Counter | `tier` | Number of blocks dropped due to back-pressure on a secondary tier. |
+| `vllm:kv_offload_tiering_tier_ready` | Gauge | `tier` | `1` once the secondary tier accepts lookups and stores, else `0` (see [Readiness Metrics](#readiness-metrics)). |
+
+### Derived queries
+
+Per-tier chunk hit rate over a 5-minute window:
+
+```promql
+rate(vllm:kv_offload_tiering_chunk_hits[5m])
+  / rate(vllm:kv_offload_tiering_chunk_queries[5m])
+```
+
+Per-tier read bandwidth (bytes/s) for tiers that report per-job transfer time:
+
+```promql
+rate(vllm:kv_offload_tiering_read_bytes[5m])
+  / rate(vllm:kv_offload_tiering_read_time[5m])
+```
+
 ## Custom Eviction Policies
 
 `eviction_policy` resolves through `CachePolicyFactory` (`vllm/v1/kv_offload/cpu/policies/factory.py`), which pre-registers the built-in `lru` and `arc` policies.

@@ -1169,3 +1169,53 @@ def test_scheduler_reports_ready_once_every_worker_is(request_runner):
     report_ready(1)
     assert ready() == {(): 1}
     assert ready() == {(): 1}
+
+
+@pytest.mark.cpu_test
+def test_kv_offload_connector_and_tiering_metrics_are_documented():
+    """Every connector and tiering metric published by OffloadingConnector
+    must be documented in docs/features/kv_offloading_usage.md, and
+    deprecated connector transfer metrics in docs/usage/metrics.md."""
+    from pathlib import Path
+
+    from vllm.distributed.kv_transfer.kv_connector.v1.offloading.metrics import (
+        _DEPRECATED_CONNECTOR_METRIC_DEFINITIONS,
+    )
+
+    repo_root = Path(__file__).resolve().parents[5]
+    usage_doc = (repo_root / "docs/features/kv_offloading_usage.md").read_text(
+        encoding="utf-8"
+    )
+    metrics_doc = (repo_root / "docs/usage/metrics.md").read_text(encoding="utf-8")
+
+    connector_names = set(get_connector_metric_definitions()) | set(
+        _DEPRECATED_CONNECTOR_METRIC_DEFINITIONS
+    )
+    missing_connector = sorted(
+        name for name in connector_names if f"`{name}`" not in usage_doc
+    )
+    assert missing_connector == [], (
+        f"Undocumented connector metrics in kv_offloading_usage.md: {missing_connector}"
+    )
+
+    tiering_names = {
+        value
+        for attr, value in vars(TieringOffloadingMetrics).items()
+        if not attr.startswith("_") and isinstance(value, str)
+    }
+    missing_tiering = sorted(
+        name for name in tiering_names if f"`{name}`" not in usage_doc
+    )
+    assert missing_tiering == [], (
+        f"Undocumented tiering metrics in kv_offloading_usage.md: {missing_tiering}"
+    )
+
+    missing_deprecated = sorted(
+        name
+        for name in _DEPRECATED_CONNECTOR_METRIC_DEFINITIONS
+        if f"`{name}`" not in metrics_doc
+    )
+    assert missing_deprecated == [], (
+        f"Undocumented deprecated metrics in docs/usage/metrics.md: "
+        f"{missing_deprecated}"
+    )

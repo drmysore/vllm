@@ -141,3 +141,10 @@ Currently deprecated:
   deprecated in v0.36.0. For the mean blocking lookup time per key, divide
   `vllm:kv_offload_tiering_lookup_sync_time_seconds` by
   `vllm:kv_offload_tiering_lookup_keys_queried`, both labeled by tier.
+- `vllm:kv_offload_total_bytes`, `vllm:kv_offload_total_time`, and
+  `vllm:kv_offload_size` (KV offloading connector, labeled by `transfer_type`
+  and updated only for `CPUOffloadingSpec` and its subclasses). Use the flat
+  transfer metrics instead: `vllm:kv_offload_load_bytes`,
+  `vllm:kv_offload_load_time`, `vllm:kv_offload_load_size`,
+  `vllm:kv_offload_store_bytes`, `vllm:kv_offload_store_time`, and
+  `vllm:kv_offload_store_size`.
