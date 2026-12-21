@@ -15,8 +15,10 @@ from vllm.tool_parsers.utils import (
     extract_types_from_schema,
     get_parameter_value,
     handle_single_tool,
+    is_complete_json,
     make_valid_python,
     normalize_leading_zero_ints,
+    partial_tag_overlap,
     rename_reserved_kwargs,
     restore_reserved_kwarg_names,
 )
@@ -773,3 +775,72 @@ class TestRenameReservedKwargs:
             "path": "x",
             "from": 1,
         }
+
+
+class TestPartialTagOverlap:
+    @pytest.mark.parametrize(
+        ("text", "tag", "expected"),
+        [
+            ("", "<tool_call>", 0),
+            ("hello", "", 0),
+            ("a", "a", 0),
+            ("hello world", "<tool_call>", 0),
+            ("hello <", "<tool_call>", 1),
+            ("hello <tool_", "<tool_call>", 6),
+            ("hello <tool_call", "<tool_call>", 10),
+            ("hello <tool_call>", "<tool_call>", 0),
+            ("x<foo<t", "<tool_call>", 2),
+            ("xaaa", "aaab", 3),
+            ("xabxab", "abac", 2),
+            ("xabca", "abx", 1),
+            ("<<", "<tool_call>", 1),
+            ("<to<tool", "<tool_call>", 5),
+        ],
+    )
+    def test_cases(self, text: str, tag: str, expected: int):
+        assert partial_tag_overlap(text, tag) == expected
+
+
+class TestIsCompleteJson:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("", False),
+            ("   \t\n\r ", False),
+            ("{}", True),
+            ('  {"a": 1, "b": [2, 3]} \n', True),
+            ('{"a": 1', False),
+            ('{"a": 1} extra', False),
+            ('{"a": 1} {}', False),
+            ("[]", True),
+            ("[1, 2, 3]", True),
+            ("[1, 2", False),
+            ('""', True),
+            ('"hello"', True),
+            ('"', False),
+            ('"hello', False),
+            ("123", True),
+            ("-3.14", True),
+            ("true", True),
+            ("false", True),
+            ("null", True),
+            ("tru", False),
+            ("\u00a0{}\u00a0", False),
+        ],
+    )
+    def test_cases(self, text: str, expected: bool):
+        assert is_complete_json(text) is expected
+
+    def test_fast_rejects_incomplete_containers_without_json_loads(self, monkeypatch):
+        def _fail_loads(*args, **kwargs):
+            raise AssertionError("json.loads should not be called on fast-reject")
+
+        monkeypatch.setattr("vllm.tool_parsers.utils.json.loads", _fail_loads)
+        assert is_complete_json("") is False
+        assert is_complete_json("   ") is False
+        assert (
+            is_complete_json('{"name": "get_weather", "arguments": {"city":') is False
+        )
+        assert is_complete_json("[1, 2,") is False
+        assert is_complete_json('"unterminated') is False
+        assert is_complete_json('"') is False

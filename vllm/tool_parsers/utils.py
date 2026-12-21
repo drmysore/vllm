@@ -124,9 +124,15 @@ def partial_tag_overlap(text: str, tag: str) -> int:
     Returns 0 when there is no overlap.
     """
     max_check = min(len(tag) - 1, len(text))
-    for k in range(max_check, 0, -1):
-        if text.endswith(tag[:k]):
-            return k
+    if max_check <= 0:
+        return 0
+    first = tag[0]
+    text_len = len(text)
+    pos = text.find(first, text_len - max_check)
+    while pos != -1:
+        if tag.startswith(text[pos:]):
+            return text_len - pos
+        pos = text.find(first, pos + 1)
     return 0
 
 
@@ -214,6 +220,16 @@ def partial_json_loads(input_str: str, flags: Allow) -> tuple[Any, int]:
 
 
 def is_complete_json(input_str: str) -> bool:
+    s = input_str.strip(" \t\n\r")
+    if not s:
+        return False
+    first = s[0]
+    if (
+        (first == "{" and s[-1] != "}")
+        or (first == "[" and s[-1] != "]")
+        or (first == '"' and (len(s) < 2 or s[-1] != '"'))
+    ):
+        return False
     try:
         json.loads(input_str)
         return True

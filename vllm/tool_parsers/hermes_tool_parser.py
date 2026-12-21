@@ -30,6 +30,9 @@ from vllm.utils.mistral import is_mistral_tokenizer
 
 logger = init_logger(__name__)
 
+_TOOL_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
+_TOOL_ARGS_RE = re.compile(r'"arguments"\s*:\s*')
+
 
 class Hermes2ProToolParser(ToolParser):
     structural_tag_model = "hermes"
@@ -168,7 +171,7 @@ class Hermes2ProToolParser(ToolParser):
     @staticmethod
     def _extract_tool_name(tc_json: str) -> str | None:
         """Extract tool name, or None if the name isn't complete yet."""
-        match = re.search(r'"name"\s*:\s*"([^"]+)"', tc_json)
+        match = _TOOL_NAME_RE.search(tc_json)
         return match.group(1) if match else None
 
     @staticmethod
@@ -179,7 +182,7 @@ class Hermes2ProToolParser(ToolParser):
         When is_complete, strips the trailing '}' that closes the outer
         object (not the arguments). For partial JSON, returns as-is.
         """
-        match = re.search(r'"arguments"\s*:\s*', tc_json)
+        match = _TOOL_ARGS_RE.search(tc_json)
         if not match:
             return None
         raw = tc_json[match.end() :]
