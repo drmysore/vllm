@@ -603,6 +603,10 @@ class CpuPlatform(Platform):
         cls._check_aligned_block_size(vllm_config, backend_classes, pre_block_size)
 
     @classmethod
+    def reserve_nixl_kv_transfer_cores(cls) -> bool:
+        return True
+
+    @classmethod
     def discover_numa_topology(cls) -> list[list[int]]:
         """Discover NUMA topology and keep the last physical core of each numa
         into one core group list for nixl start_kv_load()

@@ -3572,6 +3572,7 @@ class TestPeerReplacement:
             discover_numa_topology=lambda: [],
             get_nixl_memory_type=lambda: "DRAM",
             is_rocm=lambda: False,
+            reserve_nixl_kv_transfer_cores=lambda: False,
         )
         with (
             patch.object(bw, "NixlWrapper", FakeNixlWrapper),
@@ -5760,3 +5761,65 @@ def test_restored_agent_creates_the_startup_backends(dist_init):
     }
     assert worker.nixl_wrapper.created_backends == [("UCX", ucx_params)]
     assert worker._create_nixl_wrapper().created_backends == [("UCX", ucx_params)]
+
+
+@pytest.mark.cpu_test
+def test_platform_reserve_nixl_kv_transfer_cores_defaults():
+    from vllm.platforms.cpu import CpuPlatform
+    from vllm.platforms.interface import Platform
+
+    assert Platform.reserve_nixl_kv_transfer_cores() is False
+    assert CpuPlatform.reserve_nixl_kv_transfer_cores() is True
+
+
+@pytest.mark.cpu_test
+@pytest.mark.parametrize(
+    ("reserve_cores", "expected_affinity"),
+    [
+        (True, [1, 3]),
+        (False, None),
+    ],
+)
+def test_nixl_worker_numa_affinity_respects_platform_hook(
+    reserve_cores: bool,
+    expected_affinity: list[int] | None,
+):
+    """Only platforms whose reserve_nixl_kv_transfer_cores() returns True
+    pin the worker thread via os.sched_setaffinity."""
+    from vllm.distributed.kv_transfer.kv_connector.v1.nixl import base_worker as bw
+    from vllm.platforms.cpu import CpuPlatform
+    from vllm.v1.attention.backends.flash_attn import FlashAttentionBackend
+
+    class _TestCpuPlatform(CpuPlatform):
+        @classmethod
+        def discover_numa_topology(cls) -> list[list[int]]:
+            return [[0, 1], [2, 3]]
+
+        @classmethod
+        def reserve_nixl_kv_transfer_cores(cls) -> bool:
+            return reserve_cores
+
+    config = create_vllm_config(block_size=maybe_update_block_size(16))
+    _kv_transfer_config(config).kv_buffer_device = "cpu"
+    affinity_calls: list[tuple[int, list[int]]] = []
+
+    def _record_affinity(pid: int, mask: list[int]) -> None:
+        affinity_calls.append((pid, list(mask)))
+
+    with (
+        patch.object(bw, "NixlWrapper", FakeNixlWrapper),
+        patch.object(bw, "current_platform", _TestCpuPlatform()),
+        patch.object(bw, "get_tensor_model_parallel_rank", return_value=0),
+        patch.object(bw, "get_tensor_model_parallel_world_size", return_value=1),
+        patch.object(
+            bw, "get_current_attn_backends", return_value=[FlashAttentionBackend]
+        ),
+        patch.object(os, "sched_setaffinity", side_effect=_record_affinity),
+    ):
+        worker = FakeNixlConnectorWorker(config, "local", hand_shake_latency=0)
+        worker.shutdown()
+
+    if expected_affinity is None:
+        assert affinity_calls == []
+    else:
+        assert affinity_calls == [(0, expected_affinity)]
